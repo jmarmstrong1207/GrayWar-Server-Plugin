@@ -16,7 +16,8 @@ using GW_server_plugin.Features.Voting;
 using GW_server_plugin.Helpers;
 using GW_server_plugin.Patches.KillsLogging;
 using HarmonyLib;
-using JetBrains.Annotations; using NuclearOption.Networking;
+using JetBrains.Annotations;
+using NuclearOption.Networking;
 using Steamworks;
 
 namespace GW_server_plugin;
@@ -128,7 +129,8 @@ public class GwServerPlugin : BaseUnityPlugin
             var commandTypes = assembly.GetTypes()
                 .Where(t => t.IsClass
                             && !t.IsAbstract
-                            && t.IsSubclassOf(typeof(ConfigurableCommand)));
+                            && t.IsSubclassOf(typeof(ConfigurableCommand))
+                            && !Attribute.IsDefined(t, typeof(DynamicCommandAttribute)));
 
             foreach (var type in commandTypes)
             {
@@ -138,8 +140,8 @@ public class GwServerPlugin : BaseUnityPlugin
                     var commandInstance = (ConfigurableCommand)Activator.CreateInstance(type, Config);
                     
                     if (!commandInstance.Enable) continue;
+                    CommandService.RegisterCommand(commandInstance);
                     
-                    CommandService.AddCommand(commandInstance);
                     Logger.LogInfo($"Loaded command {type.Name}");
                 }
                 catch (TargetInvocationException ex)
@@ -283,6 +285,9 @@ public class GwServerPlugin : BaseUnityPlugin
                 .Forget();
             return;
         }
+        
+        var pl = PermissionLevelUtils.GetPlayerPermissionLevel(player);
+        player.SetPermissionLevel(PermissionLevelUtils.ProtoToShockfrontPermissionLevel(pl));
         
         var originalName = player.GetPlayerName().SanitizedName;
         lock (ConnectedPlayerNamesLock)
