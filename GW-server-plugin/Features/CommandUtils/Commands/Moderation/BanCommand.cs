@@ -47,7 +47,7 @@ public class BanCommand(ConfigFile config) : ConfigurableCommand(config), IGameC
         if (!ChatHelper.TryParseSteamId(args[0], out var banSteamID))
             return UniTask.FromResult(ChatCommandResult.ClientError($"{args[0]} is not a valid player."));
         if (UnitRegistry.playerLookupSteamId.TryGetValue(banSteamID, out var playerObject))
-            PlayerUtils.KickPlayer(playerObject, "Banned for " + reason);
+            PlayerUtils.KickPlayer(playerObject, "Banned for " + reason, false);
         var response = $"Banned player {playerObject?.MentionArg ?? banSteamID.m_SteamID.ToString()} for {reason}";
         
         if (duration is not null)
