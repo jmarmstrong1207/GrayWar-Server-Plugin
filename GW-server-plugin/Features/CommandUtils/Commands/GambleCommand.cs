@@ -1,7 +1,6 @@
 using System;
 using BepInEx.Configuration;
 using Cysharp.Threading.Tasks;
-using GW_server_plugin.Helpers;
 using NuclearOption.ModdingApi;
 using PermissionLevel = Com.Graywar.NoServerManager.Proto.PermissionLevel;
 
@@ -27,7 +26,7 @@ public class GambleCommand(ConfigFile config) : ConfigurableCommand(config), IGa
     /// <inheritdoc />
     public override ChatCommandArgument[] Arguments =>
     [
-        new("amount (in millions)", ChatArgumentType.Text)
+        new("amount", ChatArgumentType.Int)
     ];
     
     /// <inheritdoc />
@@ -50,22 +49,22 @@ public class GambleCommand(ConfigFile config) : ConfigurableCommand(config), IGa
         var bet = int.Parse(args[0]);
         if (GambleService.CoinFlip())
         {
-            ChatService.SendChatMessageAsServer($"{player.GetDisplayName()} has won +${bet}m!");
+            ChatUtils.SendChatMessageAsServer($"{request.Sender.Mention} has won +${bet}m!");
             player.SetAllocation(player.Allocation + bet);
-            ChatService.SendPrivateChatMessage($"Current balance: ${player.Allocation}m", player);
+            ChatUtils.SendPrivateChatMessage($"Current balance: ${player.Allocation}m", player);
         }
         else
         {
-            ChatService.SendChatMessageAsServer($"{player.GetDisplayName()} has lost -${bet}m!", player);
+            ChatUtils.SendChatMessageAsServer($"{request.Sender.Mention} has lost -${bet}m!");
             player.SetAllocation(player.Allocation - bet);
             var punishment = GambleService.Rnd.NextDouble() * 100;
             if (punishment <= 20)
             {
-                ChatService.SendChatMessageAsServer($"{player.GetDisplayName()} has ejected out of rage!", player);
+                ChatUtils.SendChatMessageAsServer($"{request.Sender.Mention} has ejected out of rage!");
                 player.Aircraft.StartEjectionSequence();
             }
             
-            ChatService.SendPrivateChatMessage($"Current balance: ${player.Allocation}m", player);
+            ChatUtils.SendPrivateChatMessage($"Current balance: ${player.Allocation}m", player);
         }
         
         return UniTask.FromResult(ChatCommandResult.Ok());

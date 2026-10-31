@@ -1,5 +1,5 @@
-using System.Linq;
 using BepInEx.Configuration;
+using System.Linq;
 using Cysharp.Threading.Tasks;
 using NuclearOption.ModdingApi;
 using PermissionLevel = Com.Graywar.NoServerManager.Proto.PermissionLevel;
@@ -32,9 +32,7 @@ public class SetRankCommand(ConfigFile config) : ConfigurableCommand(config), IG
         var args = request.Args;
         
         if (!request.TryGetTargetPlayer(0, out var target, out var error))
-        {
             return UniTask.FromResult(ChatCommandResult.ClientError(error));
-        }
         
         var rankInput = args[1].Trim();
         
@@ -42,7 +40,7 @@ public class SetRankCommand(ConfigFile config) : ConfigurableCommand(config), IG
             return UniTask.FromResult(ChatCommandResult.ClientError($"Invalid rank {rankInput}."));
         
         target.player.SetRank(rank, false);
-        ChatService.SendPrivateChatMessage($"Staff has set your rank to {rank}!", target.player);
+        ChatUtils.SendPrivateChatMessage($"Staff has set your rank to {rank}!", target.player);
         
         return UniTask.FromResult(ChatCommandResult.Ok($"Successfully set {target.Mention}'s rank to {rank}!"));
     }

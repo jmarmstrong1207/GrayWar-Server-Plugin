@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Cysharp.Threading.Tasks;
 using GW_server_plugin.Helpers;
+using NuclearOption.Chat;
 using NuclearOption.ModdingApi;
 using PermissionLevel = Com.Graywar.NoServerManager.Proto.PermissionLevel;
 
@@ -92,19 +93,146 @@ public static class CommandService
     /// <param name="args"></param>
     /// <param name="permissionLevel"></param>
     /// <returns></returns>
-    public static UniTask<ChatCommandResult> ExecuteConsoleCommand(string name, string[] args,
+    public static async UniTask<ChatCommandResult> ExecuteConsoleCommand(string name, string[] args,
         PermissionLevel permissionLevel)
     {
         var command = RegisteredConsoleCommands.FirstOrDefault(c => c.MatchesNameOrAlias(name));
-        if (command == null) return UniTask.FromResult(ChatCommandResult.ClientError($"No such command: {name}"));
+        if (command == null) return ChatCommandResult.ClientError($"No such command: {name}");
         if (permissionLevel < command.PermissionLevel)
         {
             GwServerPlugin.Logger.LogWarning(
                 $"Remote user with permission level {permissionLevel.ToString()} tried to execute command {command.Name} (level {command.PermissionLevel.ToString()}");
-            return UniTask.FromResult(ChatCommandResult.ClientError(
-                $"You are not authorized to execute command {command.Name}, as it requires the {command.PermissionLevel.ToString()} permission level."));
+            return ChatCommandResult.ClientError(
+                $"You are not authorized to execute command {command.Name}, as it requires the {command.PermissionLevel.ToString()} permission level.");
         }
         
-        return command.Execute(args);
+        if (!ValidateConsoleCommandArguments(command, ref args, out var error))
+            return ChatCommandResult.ClientError(error);
+        TrimNullOrEmpty(ref args);
+        
+        var result = await command.Execute(args);
+        result.Message = ChatUtils.ReplaceMentionsWithNames(result.Message);
+        return result;
+    }
+    
+    
+    private static void TrimNullOrEmpty(ref string[] array)
+    {
+        var length = array.Length;
+        
+        while (length > 0 && string.IsNullOrEmpty(array[length - 1]))
+            length--;
+        
+        if (length < array.Length)
+            Array.Resize(ref array, length);
+    }
+    
+    
+    private static bool ValidateConsoleCommandArguments(IConsoleCommand command, ref string[] args, out string? error)
+    {
+        var argumentsToParse = new string[args.Length];
+        args.CopyTo(argumentsToParse, 0);
+        error = null;
+        var currentTextArgIndex = 0;
+        args = new string[command.Arguments.Length];
+        
+        foreach (var (argument, i) in command.Arguments.Select((x, i) => (x, i)))
+        {
+            if (currentTextArgIndex == argumentsToParse.Length)
+            {
+                if (argument.Optional)
+                    return true;
+                error = "Not enough arguments!";
+                return false;
+            }
+            
+            var currentArg = argumentsToParse[currentTextArgIndex];
+            
+            switch (argument.Type)
+            {
+                case ChatArgumentType.Choices:
+                    if (argument.Choices.Any(x => x.Equals(
+                            currentArg,
+                            StringComparison.OrdinalIgnoreCase)
+                        ))
+                    {
+                        args[i] = argument.Choices.First(x => x.Equals(
+                            currentArg,
+                            StringComparison.OrdinalIgnoreCase));
+                        currentTextArgIndex++;
+                    }
+                    else if (!argument.Optional)
+                    {
+                        error = $"Invalid choice for {argument.Name}: {argumentsToParse[currentTextArgIndex]}";
+                        return false;
+                    }
+                    
+                    break;
+                case ChatArgumentType.Float:
+                    if (float.TryParse(currentArg, out _))
+                    {
+                        args[i] = currentArg;
+                        currentTextArgIndex++;
+                    }
+                    else if (!argument.Optional)
+                    {
+                        error = $"{currentArg} is not a valid floating point number!";
+                        return false;
+                    }
+                    
+                    break;
+                
+                case ChatArgumentType.Int:
+                    if (int.TryParse(currentArg, out _))
+                    {
+                        args[i] = currentArg;
+                        currentTextArgIndex++;
+                    }
+                    else if (!argument.Optional)
+                    {
+                        error = $"{currentArg} is not a valid floating point number!";
+                        return false;
+                    }
+                    
+                    break;
+                case ChatArgumentType.Player:
+                    if (!ChatHelper.TryParseSteamId(currentArg, out var steamId))
+                    {
+                        if (PlayerUtils.TryGetSteamIdFromName(currentArg, out steamId))
+                            break;
+                        if (int.TryParse(currentArg, out var id) &&
+                            PlayerIdentificationService.TryGetPlayerById(id, out var playerHandle))
+                            steamId = playerHandle!.Value.player.CSteamID;
+                        else
+                        {
+                            if (argument.Optional)
+                                break;
+                            error = $"{currentArg} is not a valid player!";
+                            return false;
+                        }
+                    }
+                    
+                    args[i] = ChatHelper.FormatMention(steamId.m_SteamID);
+                    currentTextArgIndex++;
+                    break;
+                case ChatArgumentType.Text:
+                    if (i == command.Arguments.Length - 1)
+                    {
+                        args[i] += string.Join(" ", argumentsToParse.Skip(currentTextArgIndex));
+                        return true;
+                    }
+                    
+                    args[i] = currentArg;
+                    currentTextArgIndex++;
+                    break;
+                default:
+                case ChatArgumentType.Command:
+                    args[i] = currentArg;
+                    currentTextArgIndex++;
+                    break;
+            }
+        }
+        
+        return true;
     }
 }

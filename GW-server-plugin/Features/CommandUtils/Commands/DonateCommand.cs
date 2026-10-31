@@ -3,7 +3,6 @@ using BepInEx.Configuration;
 using Com.Graywar.NoServerManager.Proto;
 using Cysharp.Threading.Tasks;
 using Google.Protobuf.WellKnownTypes;
-using GW_server_plugin.Helpers;
 using NuclearOption.ModdingApi;
 using PermissionLevel = Com.Graywar.NoServerManager.Proto.PermissionLevel;
 
@@ -33,14 +32,12 @@ public class DonateCommand(ConfigFile config): ConfigurableCommand(config), IGam
     /// <inheritdoc />
     public UniTask<ChatCommandResult> Execute(ChatCommandRequest request)
     {
-        var player = request.Sender.player;
-        
         if (!request.TryGetTargetPlayer(0, out var target, out var error))
         {
             return UniTask.FromResult(ChatCommandResult.ClientError(error));
         }
         
-        if (player == target.player)
+        if (request.Sender == target)
         {
             return UniTask.FromResult(ChatCommandResult.ClientError("You can not donate to yourself."));
         }
@@ -55,6 +52,8 @@ public class DonateCommand(ConfigFile config): ConfigurableCommand(config), IGam
             return UniTask.FromResult(ChatCommandResult.ClientError("Sum must be a positive number."));
         }
         
+        var player = request.Sender.player;
+
         if (player.Allocation < amount)
         {
             return UniTask.FromResult(ChatCommandResult.ClientError($"Insufficient allocation. You tried to donate {amount} (million), but only have {player.Allocation} (million) available."));
@@ -67,7 +66,7 @@ public class DonateCommand(ConfigFile config): ConfigurableCommand(config), IGam
         player.AddAllocation(-amount);
         target.player.AddAllocation(amount);
         
-        ChatService.SendPrivateChatMessage($"{player.GetColoredDisplayName()} has given you {amount} (million)!", target.player);
+        ChatUtils.SendPrivateChatMessage($"{player.MentionArg} has given you {amount} (million)!", target.player);
         
         // Logging
         var log = new DonationLog
@@ -79,7 +78,7 @@ public class DonateCommand(ConfigFile config): ConfigurableCommand(config), IGam
         };
         GwServerPlugin.GrpcMgr.Client?.sendDonationAsync(log);
         
-        return UniTask.FromResult(ChatCommandResult.Ok($"You have successfully donated {amount} (million) to {target.player.GetDisplayName()}."));
+        return UniTask.FromResult(ChatCommandResult.Ok($"You have successfully donated {amount} (million) to {target.Mention}."));
     }
     
     /// <inheritdoc />
