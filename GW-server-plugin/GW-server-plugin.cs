@@ -261,9 +261,6 @@ public class GwServerPlugin : BaseUnityPlugin
         }
         _ = UpdateNameAndLogJoin(handle.player, DateTime.UtcNow);
         
-        var pl = PermissionLevelUtils.GetPlayerPermissionLevel(player);
-        player.SetPermissionLevel(PermissionLevelUtils.ProtoToShockfrontPermissionLevel(pl));
-        
         var pl = PermissionLevelUtils.GetPlayerPermissionLevel(handle.player);
         handle.SetPermissionLevel(PermissionLevelUtils.ProtoToShockfrontPermissionLevel(pl));
 
