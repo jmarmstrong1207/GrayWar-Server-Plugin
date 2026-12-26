@@ -29,7 +29,7 @@ public class GrpcClientManager
     private ChannelCredentials? _sslCredentials;
     
     private CancellationTokenSource? _monitorCts;
-    private CancellationTokenSource? _chatCts;
+    private Task? _chatStream;
     
     internal EdgeAgentService.EdgeAgentServiceClient? Client;
     internal IClientStreamWriter<ChatLog>? ChatLogStream;
@@ -171,10 +171,9 @@ public class GrpcClientManager
         var token = _monitorCts!.Token;
         Client = new EdgeAgentService.EdgeAgentServiceClient(channel);
         
-        // This method also runs on every reconnect. Close the previous chat stream first, or messages would show up twice.
-        _chatCts?.Cancel();
-        _chatCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-        _ = KeepChatStreamOpen(Client, _chatCts.Token);
+        // This method also runs on every reconnect, but the chat stream reopens by itself, so it is started only once. The
+        // manager remembers one chat stream per server. With two open at the same time it could pick the wrong one.
+        _chatStream ??= KeepChatStreamOpen(Client, token);
         
         BanInputBehaviour(Client.SubscribeToBans(new Empty(), new CallOptions(cancellationToken: token)));
         CommandBehaviour(Client.SubscribeToCommands(new CallOptions(cancellationToken: token)));
@@ -304,24 +303,22 @@ public class GrpcClientManager
     /// </remarks>
     private async Task KeepChatStreamOpen(EdgeAgentService.EdgeAgentServiceClient client, CancellationToken token)
     {
-        var failures = 0;
+        var warned = false;
         while (!token.IsCancellationRequested)
         {
             var openedAt = DateTime.UtcNow;
             var reason = await ReadChatStream(client, token).ConfigureAwait(false);
             if (token.IsCancellationRequested) return;
             
-            // A stream that worked for a while starts counting from zero again.
-            if (DateTime.UtcNow - openedAt > TimeSpan.FromMinutes(1)) failures = 0;
-            failures++;
-            
-            // Only the first failure in a row is logged, to keep the log short while the manager is offline.
-            if (failures == 1)
+            // Warn once per outage, to keep the log short while the manager is offline. A stream that worked for a while
+            // means that the last outage is over.
+            if (DateTime.UtcNow - openedAt > TimeSpan.FromMinutes(1)) warned = false;
+            if (!warned)
                 GwServerPlugin.Logger.LogWarning($"Chat link to Discord ended ({reason}). Trying again until it is back.");
+            warned = true;
             
-            // Wait 5 seconds longer after each failure, up to a minute. WhenAny does not throw when the token is cancelled.
-            var delay = TimeSpan.FromSeconds(Math.Min(60, 5 * failures));
-            await Task.WhenAny(Task.Delay(delay, token)).ConfigureAwait(false);
+            // WhenAny does not throw when the token is cancelled.
+            await Task.WhenAny(Task.Delay(TimeSpan.FromSeconds(5), token)).ConfigureAwait(false);
         }
     }
     
