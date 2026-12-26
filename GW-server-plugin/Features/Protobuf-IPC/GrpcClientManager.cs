@@ -7,6 +7,7 @@ using Com.Graywar.NoServerManager.Proto;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Grpc.Core.Utils;
+using GW_server_plugin.Events;
 using GW_server_plugin.Features.CommandUtils;
 using GW_server_plugin.Helpers;
 using NuclearOption.ModdingApi;
@@ -28,6 +29,7 @@ public class GrpcClientManager
     private ChannelCredentials? _sslCredentials;
     
     private CancellationTokenSource? _monitorCts;
+    private Task? _chatStream;
     
     internal EdgeAgentService.EdgeAgentServiceClient? Client;
     internal IClientStreamWriter<ChatLog>? ChatLogStream;
@@ -71,6 +73,9 @@ public class GrpcClientManager
             GwServerPlugin.Logger.LogError(
                 $"Failed to find load gRPC: {e.Message}. Disabling gRPC. Stacktrace:\n{e.StackTrace}");
         }
+        
+        // Discord messages are received on a gRPC thread. This timer shows them from the game's main thread.
+        TimeEvents.EverySecond += ShowDiscordMessages;
         
         _ = CancelMonitorOnShutdown();
         ConnectAndMonitor();
@@ -165,13 +170,14 @@ public class GrpcClientManager
     {
         var token = _monitorCts!.Token;
         Client = new EdgeAgentService.EdgeAgentServiceClient(channel);
-        var chatStream = Client.SendChatLogsStream(new CallOptions(cancellationToken: token));
-        ChatLogStream = chatStream.RequestStream;
+        
+        // This method also runs on every reconnect, but the chat stream reopens by itself, so it is started only once. The
+        // manager remembers one chat stream per server. With two open at the same time it could pick the wrong one.
+        _chatStream ??= KeepChatStreamOpen(Client, token);
         
         BanInputBehaviour(Client.SubscribeToBans(new Empty(), new CallOptions(cancellationToken: token)));
         CommandBehaviour(Client.SubscribeToCommands(new CallOptions(cancellationToken: token)));
         _ = StatusRequestBehaviour(Client.StatusStream(new CallOptions(cancellationToken: token)), GwServerPlugin.shutdownCts.Token);
-        ProcessDiscordMessages(chatStream.ResponseStream);
     }
     
     private void CommandBehaviour(AsyncDuplexStreamingCall<CommandResult, Command> stream)
@@ -184,13 +190,28 @@ public class GrpcClientManager
                 return;
             }
             
-            var result = await CommandService.ExecuteConsoleCommand(data.Name, [.. data.Arguments], data.PermLevel);
+            // An exception that leaves this handler ends the stream, and with it all later commands. Report it as a failed
+            // command instead.
+            ChatCommandResult result;
+            try
+            {
+                result = await CommandService.ExecuteConsoleCommand(data.Name, [.. data.Arguments], data.PermLevel);
+            }
+            catch (Exception exception)
+            {
+                GwServerPlugin.Logger.LogError($"Command {data.Name} from the manager failed: {exception}");
+                result = new ChatCommandResult
+                {
+                    Success = false,
+                    Message = $"Command {data.Name} failed: {exception.Message}"
+                };
+            }
             
             await stream.RequestStream.WriteAsync(new CommandResult
             {
                 RequestID = data.RequestID,
                 Ok = result.Success,
-                Result = result.Message
+                Result = result.Message ?? "" // Protobuf does not accept null, and a command may leave this empty.
             });
         });
     }
@@ -208,12 +229,14 @@ public class GrpcClientManager
                         Globals.NetworkManagerNuclearOptionInstance.Authenticator.BanList,
                         Globals.DedicatedServerManagerInstance.Config.BanListPaths[0],
                         new CSteamID(data.SteamID));
-                return Task.CompletedTask;
             }
             catch (Exception exception)
             {
-                return Task.FromException(exception);
+                // Log the error instead of returning it: a failed task ends the stream, and with it all later bans.
+                GwServerPlugin.Logger.LogError($"Could not apply a ban change from the manager: {exception}");
             }
+            
+            return Task.CompletedTask;
         });
     }
     
@@ -271,21 +294,79 @@ public class GrpcClientManager
         }
     }
     
-    private static void ProcessDiscordMessages(IAsyncStreamReader<ChatBack> inputStream)
+    /// <summary>
+    ///     Keeps the chat stream open until the token is cancelled. If the stream ends, it is opened again after a pause.
+    /// </summary>
+    /// <remarks>
+    ///     The stream used to stay closed after its first error, so no Discord message reached the game until the plugin
+    ///     connected again.
+    /// </remarks>
+    private async Task KeepChatStreamOpen(EdgeAgentService.EdgeAgentServiceClient client, CancellationToken token)
     {
-        inputStream.ForEachAsync(data =>
-            {
-                try
-                {
-                    var text = $"<color=#5865F2>[DC]</color> {data.SenderName}: {data.Message}";
-                    ServerChat.SendToAll(text, true);
-                    return Task.CompletedTask;
-                }
-                catch (Exception exception)
-                {
-                    return Task.FromException(exception);
-                }
-            }
-        );
+        var warned = false;
+        while (!token.IsCancellationRequested)
+        {
+            var openedAt = DateTime.UtcNow;
+            var reason = await ReadChatStream(client, token).ConfigureAwait(false);
+            if (token.IsCancellationRequested) return;
+            
+            // Warn once per outage, to keep the log short while the manager is offline. A stream that worked for a while
+            // means that the last outage is over.
+            if (DateTime.UtcNow - openedAt > TimeSpan.FromMinutes(1)) warned = false;
+            if (!warned)
+                GwServerPlugin.Logger.LogWarning($"Chat link to Discord ended ({reason}). Trying again until it is back.");
+            warned = true;
+            
+            // WhenAny does not throw when the token is cancelled.
+            await Task.WhenAny(Task.Delay(TimeSpan.FromSeconds(5), token)).ConfigureAwait(false);
+        }
+    }
+    
+    /// <summary>
+    ///     Opens the chat stream and passes on Discord messages until the stream ends. Never throws.
+    /// </summary>
+    /// <returns> Why the stream ended, for the log. </returns>
+    private async Task<string> ReadChatStream(EdgeAgentService.EdgeAgentServiceClient client, CancellationToken token)
+    {
+        try
+        {
+            using var call = client.SendChatLogsStream(new CallOptions(cancellationToken: token));
+            
+            // The same call also carries the game's chat to Discord.
+            ChatLogStream = call.RequestStream;
+            
+            while (await call.ResponseStream.MoveNext().ConfigureAwait(false))
+                ReceiveDiscordMessage(call.ResponseStream.Current);
+            
+            return "closed by the manager";
+        }
+        catch (Exception exception)
+        {
+            return exception.Message;
+        }
+    }
+    
+    /// <summary>
+    ///     Queues a Discord message. Runs on a gRPC thread, so it does not touch the game.
+    /// </summary>
+    private static void ReceiveDiscordMessage(ChatBack data)
+    {
+        var queued = DiscordChatRelay.Enqueue(data.SenderName, data.Message, DateTime.UtcNow);
+        
+        // Logged even if it is not shown: this tells whether a missing message got lost before or after this point.
+        var note = queued ? "" : " (not shown: no text, or too many messages waiting)";
+        GwServerPlugin.Logger.LogInfo($"Discord message from {data.SenderName}{note}: {data.Message}");
+    }
+    
+    /// <summary>
+    ///     Shows queued Discord messages in the game. Runs every second on the main thread.
+    /// </summary>
+    private static void ShowDiscordMessages()
+    {
+        DiscordChatRelay.SendWaiting(
+            ChatUtils.CanSendToAll,
+            text => ServerChat.SendToAll(text, PluginConfig.DiscordTts!.Value),
+            GwServerPlugin.Logger.LogWarning,
+            DateTime.UtcNow);
     }
 }

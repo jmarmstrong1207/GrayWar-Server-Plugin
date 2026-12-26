@@ -13,6 +13,7 @@ public static class PluginConfig
     internal const string GeneralSection = "General";
     internal const string RpcSection = "gRPC communication";
     internal const string BroadcastSection = "Broadcasts";
+    internal const string DiscordChatSection = "Discord Chat";
     internal const string SteamWebApiSection = "Steam Web API";
     
     internal static ConfigEntry<bool>? ForceLowWreckDespawn;
@@ -49,6 +50,9 @@ public static class PluginConfig
     
     internal static List<ConfigEntry<string>> BroadcastMessages = [];
     internal const string DefaultMessageContent = "";
+    
+    internal static ConfigEntry<bool>? DiscordTts;
+    internal const bool DefaultDiscordTts = false;
     
     internal static ConfigEntry<string>? Moderators;
     internal const string DefaultModerators = "";
@@ -129,6 +133,12 @@ public static class PluginConfig
         }
         
         GwServerPlugin.Logger.LogDebug($"Loaded Broadcast messages");
+        
+        // Off by default: otherwise every Discord message is read aloud to every player who uses text-to-speech.
+        DiscordTts = config.Bind(DiscordChatSection, "Read aloud", DefaultDiscordTts,
+            "Whether messages from Discord are read aloud to players who have text-to-speech on.");
+        GwServerPlugin.Logger.LogDebug($"DiscordTts: {DiscordTts.Value}");
+        
         GwServerPlugin.Logger.LogDebug("Loaded settings.");
     }
     
