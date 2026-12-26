@@ -17,8 +17,20 @@ public static class ChatUtils
     /// <param name="message"> The message to send. </param>
     public static void SendChatMessageAsServer(string message)
     {
-        if (Globals.ChatManagerInstance ==null) return;
+        // Globals.ChatManagerInstance throws while no mission is loaded, so it cannot be used for this check. The error made
+        // the broadcast timer try again every frame.
+        if (!CanSendToAll()) return;
         ServerChat.SendToAll($"{PluginConfig.ServerBroadcastName!.Value}: {message}", true);
+    }
+
+    /// <summary>
+    ///     Whether the game can send a message to everyone right now.
+    /// </summary>
+    /// <returns> False while no mission is loaded and while one is still loading. </returns>
+    internal static bool CanSendToAll()
+    {
+        var chat = ChatManager.i;
+        return chat != null && chat.IsServer;
     }
 
     /// <summary>
